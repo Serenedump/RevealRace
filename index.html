@@ -486,6 +486,7 @@ async function loadBoxes() {
   if (v) {
     boxes = JSON.parse(v);
     if (!Array.isArray(boxes)) throw new Error('boxes data is not an array');
+    boxes.forEach(b => { if (b.photo && b.photo.startsWith('data:')) b._legacy = true; });
   } else {
     boxes = [];
   }
@@ -533,9 +534,19 @@ async function saveBoxes() {
     if (c.photo && c.photo.startsWith('data:') && (!c.photoRef || photoCache[c.photoRef] !== c.photo)) {
       const ref = c.id + '-' + Date.now().toString(36);
       const okPhoto = await storeSet(ck('photo:' + ref), c.photo, true);
-      if (!okPhoto) { showToast('\u26a0\ufe0f Hindi na-save ang receipt photo. Subukan ulit.'); return false; }
-      photoCache[ref] = c.photo; b.photoRef = ref; c.photoRef = ref;
+      if (!okPhoto && c._legacy) {
+        // Old inline photo that can't be moved (probably too big): drop it so it can't block every save.
+        console.error('Dropped legacy photo of box', c.id);
+        showToast('\u26a0\ufe0f Hindi nailipat ang lumang receipt photo ng box #' + (c.id + 1) + ', tinanggal para ma-save ang iba.');
+        b.photo = ''; b.photoRef = ''; c.photoRef = '';
+      } else if (!okPhoto) {
+        showToast('\u26a0\ufe0f Hindi na-save ang receipt photo. Subukan ulit.');
+        return false;
+      } else {
+        photoCache[ref] = c.photo; b.photoRef = ref; c.photoRef = ref; b._legacy = false;
+      }
     }
+    delete c._legacy;
     c.photo = '';
     out.push(c);
   }
@@ -1600,7 +1611,10 @@ window.exportAllReceipts = async function() {
 async function refreshBoxesOnly() {
   try {
     const v = await storeGetStrict(ck('boxes'));
-    if (v) boxes = JSON.parse(v);
+    if (v) {
+      boxes = JSON.parse(v);
+      boxes.forEach(b => { if (b.photo && b.photo.startsWith('data:')) b._legacy = true; });
+    }
     boxesStale = false;
   } catch (e) {
     console.error('refreshBoxesOnly failed', e);
