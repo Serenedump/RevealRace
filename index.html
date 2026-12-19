@@ -1158,6 +1158,10 @@ function render() {
         <h2>Manage boxes</h2>
         <button class="btn btn-outline" onclick="exportAllReceipts()" ${exportReceiptsBusy || !receiptCount ? 'disabled' : ''}>${exportReceiptsBusy ? 'Preparing zip\u2026' : `\u2b07\ufe0f Export all receipts${receiptCount ? ` (${receiptCount})` : ''}`}</button>
         ${exportReceiptsError ? `<div class="error">${escapeHtml(exportReceiptsError)}</div>` : ''}`;
+      html += `<div class="pending-item">
+        <div style="font-size:13px;margin-bottom:8px">Ibalik ang 37 approved boxes at pangalan ng donors (galing sa screenshot). Hindi ginagalaw ang mga boxes na approved na.</div>
+        <button class="btn btn-outline" onclick="restoreDonors()">\u267b\ufe0f Restore donor names</button>
+      </div>`;
       const scratchedCount = boxes.filter(b => b.scratched).length;
       html += `<div class="pending-item">
         <div style="font-size:13px;margin-bottom:8px">Already scratched boxes: <b>${scratchedCount}</b></div>
@@ -1373,6 +1377,20 @@ window.tryAdminLogin = async function() {
   render();
 };
 
+
+const DONOR_RESTORE = {"Lyka":[16,33,42,49,50,51,53,57,58,59,60],"BBX":[18,19,20,21,30,46,62,73,74,75],"Paid":[22,70,76,77,78,85,86],"Sam":[17,25,65,66,67],"Ai":[0,39],"Aria":[9],"tita mori":[32]};
+window.restoreDonors = async function() {
+  await refreshBoxesOnly();
+  if (boxesStale) { showToast('Hindi ma-load ang data. I-refresh ang page.'); return; }
+  let n = 0;
+  for (const name in DONOR_RESTORE) for (const id of DONOR_RESTORE[name]) {
+    const b = boxes[id];
+    if (b && b.status !== 'approved') { b.status = 'approved'; b.claimedBy = name; n++; }
+  }
+  const ok = await saveBoxes();
+  if (ok) showToast('Naibalik ang ' + n + ' boxes.');
+  render();
+};
 window.approveBox = async function(id) {
   await refreshBoxesOnly();
   boxes[id].status = 'approved';
