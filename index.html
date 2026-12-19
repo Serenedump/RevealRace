@@ -1111,6 +1111,12 @@ function render() {
         <h2>Manage boxes</h2>
         <button class="btn btn-outline" onclick="exportAllReceipts()" ${exportReceiptsBusy || !receiptCount ? 'disabled' : ''}>${exportReceiptsBusy ? 'Preparing zip\u2026' : `\u2b07\ufe0f Export all receipts${receiptCount ? ` (${receiptCount})` : ''}`}</button>
         ${exportReceiptsError ? `<div class="error">${escapeHtml(exportReceiptsError)}</div>` : ''}`;
+      const scratchedCount = boxes.filter(b => b.scratched).length;
+      html += `<div class="pending-item">
+        <div style="font-size:13px;margin-bottom:8px">Already scratched boxes: <b>${scratchedCount}</b></div>
+        <button class="btn btn-outline" onclick="restoreAllScratched()" ${scratchedCount ? '' : 'disabled'}>\u21a9\ufe0f Restore all scratched (${scratchedCount})</button>
+        <p class="hint" style="text-align:left;margin:8px 0 0;color:var(--muted)">Puts the scratch-off cover back on. Names, amounts, proofs and approvals stay as they are.</p>
+      </div>`;
       sorted.forEach(b => {
         html += `<div class="pending-item">
           <div class="row" style="align-items:flex-end">
@@ -1129,6 +1135,7 @@ function render() {
             ${b.status === 'pending' ? `<button class="btn-approve" onclick="approveBox(${b.id})">Approve</button><button class="btn-reject" onclick="rejectBox(${b.id})">Reject</button>` : ''}
             ${b.status === 'approved' ? `<button class="btn-reject" onclick="rejectBox(${b.id})">Reject</button>` : ''}
             ${b.status === 'rejected' ? `<button class="btn-approve" onclick="approveBox(${b.id})">Approve</button><button class="btn-outline" onclick="reopenBox(${b.id})">Reopen box</button>` : ''}
+            ${b.status === 'approved' && b.scratched ? `<button class="btn-outline" onclick="restoreScratch(${b.id})">\u21a9\ufe0f Restore scratch</button>` : ''}
           </div>
         </div>`;
       });
@@ -1329,6 +1336,23 @@ window.approveBox = async function(id) {
 window.rejectBox = async function(id) {
   await refreshBoxesOnly();
   boxes[id].status = 'rejected';
+  await saveBoxes();
+  render();
+};
+
+window.restoreScratch = async function(id) {
+  await refreshBoxesOnly();
+  if (boxes[id]) boxes[id].scratched = false;
+  await saveBoxes();
+  render();
+};
+
+window.restoreAllScratched = async function() {
+  await refreshBoxesOnly();
+  const n = boxes.filter(b => b.scratched).length;
+  if (!n) return;
+  if (!confirm('Restore the scratch cover on ' + n + ' scratched box(es)? Approvals, names and amounts stay.')) return;
+  boxes.forEach(b => { if (b.scratched) b.scratched = false; });
   await saveBoxes();
   render();
 };
