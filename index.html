@@ -349,81 +349,52 @@ let storageMode = "unknown";
 // works no matter where this file is hosted (Netlify, etc.) and is visible
 // to everyone. Personal/per-device data (your name, recent challenges) stays
 // in localStorage since it doesn't need to be shared.
-const firebaseConfig = {
-  apiKey: "AIzaSyBZ1Uz3H7s-xdJzOdFZclF9ZxrbAUy-4Js",
-  authDomain: "scratch-fin.firebaseapp.com",
-  projectId: "scratch-fin",
-  storageBucket: "scratch-fin.firebasestorage.app",
-  messagingSenderId: "330666751611",
-  appId: "1:330666751611:web:3c28380ffd421e8cc954de"
-};
-
-let db = null;
-let fsApi = null;
-const firebaseReady = (async () => {
-  try {
-    const { initializeApp } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js");
-    const { getFirestore, doc, getDoc, setDoc } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
-    const app = initializeApp(firebaseConfig);
-    db = getFirestore(app);
-    fsApi = { doc, getDoc, setDoc };
-    return true;
-  } catch (e) {
-    console.error('Firebase init failed', e);
-    return false;
-  }
-})();
+const SUPABASE_URL = "https://ntcdqdfhblmcgbypnkwk.supabase.co";
+const SUPABASE_KEY = "sb_publishable_9mQYTiI4h0Nr2Sjb1qVJ6A_9W9Wojsk";
+const SB_TABLE = SUPABASE_URL + "/rest/v1/race_kv";
+const SB_HEADERS = { apikey: SUPABASE_KEY, Authorization: "Bearer " + SUPABASE_KEY };
+const firebaseReady = Promise.resolve(true); // kept so older code paths that await it still work
 
 const hasRealStorage = true; // Firestore backs shared data now, so live sync is always on.
 
 function lsKey(key) { return 'stw:' + key; }
 
-async function storeGet(key, shared) {
-  if (shared) {
-    try {
-      await firebaseReady;
-      if (!db) return null;
-      const snap = await fsApi.getDoc(fsApi.doc(db, 'kv', key));
-      return snap.exists() ? snap.data().value : null;
-    } catch (e) {
-      console.error('storeGet failed', key, e);
-      return null;
-    }
-  }
-  try {
-    return localStorage.getItem(lsKey(key));
-  } catch (e) {
-    return null;
-  }
+async function sbGet(key) {
+  const res = await fetch(SB_TABLE + "?select=value&key=eq." + encodeURIComponent(key), { headers: SB_HEADERS });
+  if (!res.ok) throw new Error("HTTP " + res.status + " " + (await res.text()).slice(0, 120));
+  const rows = await res.json();
+  return rows.length ? rows[0].value : null;
 }
 
-// Strict read: returns null only if the doc truly doesn't exist; THROWS on network/permission errors
-// so a failed read can never be mistaken for "no data" (which used to wipe the boxes).
-async function storeGetStrict(key) {
-  await firebaseReady;
-  if (!db) throw new Error('Firestore not ready');
-  const snap = await fsApi.getDoc(fsApi.doc(db, 'kv', key));
-  return snap.exists() ? snap.data().value : null;
+async function storeGet(key, shared) {
+  if (shared) {
+    try { return await sbGet(key); }
+    catch (e) { console.error('storeGet failed', key, e); return null; }
+  }
+  try { return localStorage.getItem(lsKey(key)); } catch (e) { return null; }
 }
+
+// Strict read: returns null only if the row truly doesn't exist; THROWS on any error
+// so a failed read can never be mistaken for "no data" (which used to wipe the boxes).
+async function storeGetStrict(key) { return await sbGet(key); }
 
 async function storeSet(key, value, shared) {
   if (shared) {
     try {
-      await firebaseReady;
-      if (!db) return false;
-      await fsApi.setDoc(fsApi.doc(db, 'kv', key), { value });
+      const res = await fetch(SB_TABLE + "?on_conflict=key", {
+        method: "POST",
+        headers: { ...SB_HEADERS, "Content-Type": "application/json", Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ key, value, updated_at: new Date().toISOString() })
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status + " " + (await res.text()).slice(0, 160));
       return true;
     } catch (e) {
       console.error('storeSet failed', key, e);
+      window.lastStoreError = key.split(':').slice(2).join(':') + ' | ' + String(value).length + ' chars | ' + String(e && e.message || e).slice(0, 160);
       return false;
     }
   }
-  try {
-    localStorage.setItem(lsKey(key), value);
-    return true;
-  } catch (e) {
-    return false;
-  }
+  try { localStorage.setItem(lsKey(key), value); return true; } catch (e) { return false; }
 }
 
 async function loadPrizePhoto() {
@@ -540,7 +511,7 @@ async function saveBoxes() {
         showToast('\u26a0\ufe0f Hindi nailipat ang lumang receipt photo ng box #' + (c.id + 1) + ', tinanggal para ma-save ang iba.');
         b.photo = ''; b.photoRef = ''; c.photoRef = '';
       } else if (!okPhoto) {
-        showToast('\u26a0\ufe0f Hindi na-save ang receipt photo. Subukan ulit.');
+        showToast('\u26a0\ufe0f Hindi na-save ang receipt photo. ' + (window.lastStoreError || ''));
         return false;
       } else {
         photoCache[ref] = c.photo; b.photoRef = ref; c.photoRef = ref; b._legacy = false;
@@ -551,7 +522,7 @@ async function saveBoxes() {
     out.push(c);
   }
   const ok = await storeSet(ck('boxes'), JSON.stringify(out), true);
-  if (!ok) showToast('\u26a0\ufe0f Hindi na-save ang changes. Subukan ulit.');
+  if (!ok) showToast('\u26a0\ufe0f Hindi na-save ang changes. ' + (window.lastStoreError || ''));
   return ok;
 }
 
