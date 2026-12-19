@@ -269,6 +269,7 @@ function seededRandom(seed) {
 }
 // one-time upgrade of saved data; claimed boxes keep their name, status and amount
 async function upgradeLayout() {
+  return; // disabled: never rewrite the saved BJZQL data
   const saved = await storeGet(ck('settings'), true);
   if (!saved || JSON.parse(saved).layout === DEFAULT_SETTINGS.layout) return;
   const stored = await storeGet(ck('boxes'), true);
@@ -488,8 +489,7 @@ async function loadBoxes() {
     }
     changed = true;
   } else if (boxes.length > settings.numberOfBoxes) {
-    boxes = boxes.slice(0, settings.numberOfBoxes);
-    changed = true;
+    // never trim saved boxes
   }
   if (changed) await saveBoxes();
 }
