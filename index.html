@@ -271,7 +271,7 @@ function seededRandom(seed) {
 async function upgradeLayout() {
   const saved = await storeGet(ck('settings'), true);
   if (!saved || JSON.parse(saved).layout === DEFAULT_SETTINGS.layout) return;
-  const stored = await storeGet(ck('boxes'), true);
+  const stored = await storeGetStrict(ck('boxes'));
   const old = stored ? JSON.parse(stored) : [];
   const amounts = arrangedAmounts(seededRandom(92), old.filter(b => b.status !== 'closed'));
   boxes = Array.from({ length: 92 }, (_, id) => {
@@ -397,6 +397,15 @@ async function storeGet(key, shared) {
   }
 }
 
+// Strict read: returns null only if the doc truly doesn't exist; THROWS on network/permission errors
+// so a failed read can never be mistaken for "no data" (which used to wipe the boxes).
+async function storeGetStrict(key) {
+  await firebaseReady;
+  if (!db) throw new Error('Firestore not ready');
+  const snap = await fsApi.getDoc(fsApi.doc(db, 'kv', key));
+  return snap.exists() ? snap.data().value : null;
+}
+
 async function storeSet(key, value, shared) {
   if (shared) {
     try {
@@ -472,12 +481,15 @@ async function loadSettings() {
 }
 
 async function loadBoxes() {
-  const v = await storeGet(ck('boxes'), true);
+  // Throws if the read fails or the data is unreadable: never fall back to blank boxes and overwrite real data.
+  const v = await storeGetStrict(ck('boxes'));
   if (v) {
-    try { boxes = JSON.parse(v); } catch (e) { boxes = []; }
+    boxes = JSON.parse(v);
+    if (!Array.isArray(boxes)) throw new Error('boxes data is not an array');
   } else {
     boxes = [];
   }
+  boxesStale = false;
   let changed = false;
   if (!boxes.length && settings.numberOfBoxes === 92) {
     boxes = arrangedAmounts(seededRandom(92)).map((amount, id) => ({ id, status: 'closed', claimedBy: '', photo: '', amount, scratched: false }));
@@ -494,8 +506,42 @@ async function loadBoxes() {
   if (changed) await saveBoxes();
 }
 
+// Receipt photos live in their own docs (kv/<challenge>:photo:<ref>) so the boxes doc stays tiny
+// and never hits Firestore's 1 MB per-document limit.
+const photoCache = {};
+let boxesStale = false;
+
+async function hydratePhotos() {
+  const need = boxes.filter(b => b.photoRef && !b.photo);
+  await Promise.all(need.map(async b => {
+    if (photoCache[b.photoRef]) { b.photo = photoCache[b.photoRef]; return; }
+    try {
+      const v = await storeGetStrict(ck('photo:' + b.photoRef));
+      if (v) { photoCache[b.photoRef] = v; b.photo = v; }
+    } catch (e) { console.error('photo load failed', b.photoRef, e); }
+  }));
+}
+
 async function saveBoxes() {
-  await storeSet(ck('boxes'), JSON.stringify(boxes), true);
+  if (boxesStale) {
+    showToast('\u26a0\ufe0f Hindi ma-load ang latest data, hindi sinave. I-refresh ang page.');
+    return false;
+  }
+  const out = [];
+  for (const b of boxes) {
+    const c = { ...b };
+    if (c.photo && c.photo.startsWith('data:') && (!c.photoRef || photoCache[c.photoRef] !== c.photo)) {
+      const ref = c.id + '-' + Date.now().toString(36);
+      const okPhoto = await storeSet(ck('photo:' + ref), c.photo, true);
+      if (!okPhoto) { showToast('\u26a0\ufe0f Hindi na-save ang receipt photo. Subukan ulit.'); return false; }
+      photoCache[ref] = c.photo; b.photoRef = ref; c.photoRef = ref;
+    }
+    c.photo = '';
+    out.push(c);
+  }
+  const ok = await storeSet(ck('boxes'), JSON.stringify(out), true);
+  if (!ok) showToast('\u26a0\ufe0f Hindi na-save ang changes. Subukan ulit.');
+  return ok;
 }
 
 async function saveSettings() {
@@ -548,6 +594,7 @@ async function enterChallenge(code, { asAdmin }) {
   await loadSettings();
   await upgradeLayout();
   await loadBoxes();
+  if (isAdmin) await hydratePhotos();
   await loadPrizePhoto();
   await loadAvatars();
   initApprovedSeen();
@@ -1187,7 +1234,7 @@ function render() {
   if (tab === 'board') mountScratchLayers();
 }
 
-window.setTab = function(t) { tab = t; openBoxId = null; errorMsg = ''; render(); };
+window.setTab = function(t) { tab = t; openBoxId = null; errorMsg = ''; render(); if (t === 'admin' && isAdmin) hydratePhotos().then(render); };
 
 window.openBox = function(id) {
   openBoxId = id;
@@ -1319,6 +1366,7 @@ window.tryAdminLogin = async function() {
   if (val === ADMIN_CODE) {
     isAdmin = true;
     errorMsg = '';
+    hydratePhotos().then(render);
   } else {
     errorMsg = 'Wrong passcode.';
   }
@@ -1361,6 +1409,7 @@ window.reopenBox = async function(id) {
   boxes[id].status = 'closed';
   boxes[id].claimedBy = '';
   boxes[id].photo = '';
+  boxes[id].photoRef = '';
   await saveBoxes();
   render();
 };
@@ -1531,10 +1580,16 @@ window.exportAllReceipts = async function() {
 };
 
 async function refreshBoxesOnly() {
-  const v = await storeGet(ck('boxes'), true);
-  if (v) {
-    try { boxes = JSON.parse(v); } catch (e) {}
+  try {
+    const v = await storeGetStrict(ck('boxes'));
+    if (v) boxes = JSON.parse(v);
+    boxesStale = false;
+  } catch (e) {
+    console.error('refreshBoxesOnly failed', e);
+    boxesStale = true; // block saves until a refresh succeeds, so stale data can't overwrite newer data
+    return;
   }
+  if (isAdmin) await hydratePhotos();
 }
 
 async function poll() {
